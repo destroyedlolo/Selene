@@ -61,6 +61,7 @@ struct SelDRMCairo {
 		 * <- false if not found (result is unchanged)
 		 */
 	bool (*findScreen)(const char *device, const char *name, struct selDRMScreen *result);
+	void (*releaseScreen)(struct selDRMScreen *);
 };
 
 #ifdef __cplusplus

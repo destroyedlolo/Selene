@@ -127,6 +127,13 @@ static bool sdrmc_findScreen(const char *device, const char *name, struct selDRM
 	return found;
 }
 
+static void sdrmc_releaseScreen(struct selDRMScreen *s){
+	if(s->device_fd >= 0){
+		close(s->device_fd);
+		s->device_fd = -1;
+	}
+}
+
 static void registerSelDRMCairo(lua_State *L){
 }
 
@@ -168,6 +175,7 @@ bool InitModule( void ){
 
 		/* Callbacks */
 	sdrmc_selDRMCairo.findScreen = sdrmc_findScreen;
+	sdrmc_selDRMCairo.releaseScreen = sdrmc_releaseScreen;
 
 	return true;
 }
