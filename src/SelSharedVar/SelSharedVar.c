@@ -27,6 +27,32 @@ static struct SelLua *selLua;
 static struct SharedVar *first_shvar, *last_shvar;
 static pthread_mutex_t mutex_shvar;
 
+static struct SharedVar *ssvc_lookup(const char *vn, int aH){
+/* Look for a variable in the list.
+ * mutex_shvar MUST be held by the caller.
+ */
+	for(struct SharedVar *v = first_shvar; v; v=v->succ){
+		if(v->name.H == aH && !strcmp(v->name.name, vn))
+			return v;
+	}
+	return NULL;
+}
+
+static void ssvc_checkDeath(struct SharedVar *v){
+/* Clear the variable if its time to live expired.
+ * v->mutex MUST be held by the caller.
+ */
+	if( v->death != (time_t)-1 ){
+		double diff = difftime( v->death, time(NULL) );	/* Check if the variable is still alive */
+		if(diff <= 0){	/* No ! */
+			if(v->type == SOT_STRING)
+				free((void *)v->val.str);
+			v->val.str = NULL;
+			v->type = SOT_UNKNOWN;
+		}
+	}
+}
+
 static struct SharedVar *ssvc_findVar(const char *vn, bool lock){
 /**
  * @brief Find a variable
@@ -34,33 +60,35 @@ static struct SharedVar *ssvc_findVar(const char *vn, bool lock){
  * @function findVar
  * @tparam const char *vn Variable name
  * @tparam boolean lock lock or not the variable
+ *
+ * Notez-bien : the list's mutex is NEVER held while waiting for a
+ * variable's mutex. Otherwise, a thread holding a variable (getValue()
+ * with lock) and calling unlockVariable() would deadlock with another
+ * thread looking for the same variable.
+ * As variables are never removed from the list, the pointer stays valid
+ * after releasing the list's mutex.
  */
 	int aH = selL_hash(vn);	/* get the hash of the variable name */
-	struct SharedVar *v;
 
 	pthread_mutex_lock( &mutex_shvar );
-	for(v = first_shvar; v; v=v->succ){
-		if(v->name.H == aH && !strcmp(v->name.name, vn)){
-			if( v->death != (size_t)-1 ){
-				double diff = difftime( v->death, time(NULL) );	/* Check if the variable is still alive */
-				if(diff <= 0){	/* No ! */
-					pthread_mutex_lock( &v->mutex );
-					if(v->type == SOT_STRING)
-						free((void *)v->val.str);
-					v->type = SOT_UNKNOWN;
-					pthread_mutex_unlock( &v->mutex );
-				}
-			}
-			if(lock)
-				pthread_mutex_lock( &v->mutex );
-			pthread_mutex_unlock( &mutex_shvar );
-
-
-			return v;
-		}
-	}
+	struct SharedVar *v = ssvc_lookup(vn, aH);
 	pthread_mutex_unlock( &mutex_shvar );
-	return NULL;
+
+	if(!v)
+		return NULL;
+
+	if(lock){
+		pthread_mutex_lock( &v->mutex );
+		ssvc_checkDeath(v);
+	} else if(!pthread_mutex_trylock( &v->mutex )){
+			/* Not locked by anybody else (and especially not by
+			 * ourself) : we can safely check its death.
+			 */
+		ssvc_checkDeath(v);
+		pthread_mutex_unlock( &v->mutex );
+	}
+
+	return v;
 }
 
 static struct SharedVar *ssvc_findFreeOrCreateVar(const char *vname){
@@ -69,24 +97,36 @@ static struct SharedVar *ssvc_findFreeOrCreateVar(const char *vname){
  *
  * @function findVar
  * @tparm const char *vname Variable name
+ * @return the variable, locked.
+ *
+ * The lookup and the creation are done under the same lock to avoid
+ * 2 threads creating the same variable simultaneously.
  */
-	struct SharedVar *v = ssvc_findVar(vname, true);
-	
+	int aH = selL_hash(vname);
+
+	pthread_mutex_lock( &mutex_shvar );
+	struct SharedVar *v = ssvc_lookup(vname, aH);
+
 	if(v){	/* The variable already exists */
+		pthread_mutex_unlock( &mutex_shvar );	/* never wait for a variable while holding the list */
+		pthread_mutex_lock( &v->mutex );
+
 		if(v->type == SOT_STRING && v->val.str)	/* Free previous allocation */
 			free( (void *)v->val.str );
+		v->val.str = NULL;
 		v->type = SOT_UNKNOWN;
+		v->death = (time_t) -1;	/* A new value resets the time to live */
 	} else {	/* New variable */
 		assert( (v = malloc(sizeof(struct SharedVar))) );
 		assert( (v->name.name = strdup(vname)) );
-		v->name.H = selL_hash(vname);
+		v->name.H = aH;
 		v->type = SOT_UNKNOWN;
+		v->val.str = NULL;
 		v->death = (time_t) -1;
 		pthread_mutex_init(&v->mutex, NULL);
-		pthread_mutex_lock(&v->mutex);
+		pthread_mutex_lock(&v->mutex);	/* Brand new : can't block */
 
 			/* Insert this new variable in the list */
-		pthread_mutex_lock( &mutex_shvar );
 		if(last_shvar){	/* the list is not empty */
 			last_shvar->succ = v;
 			v->prev = last_shvar;
@@ -99,7 +139,6 @@ static struct SharedVar *ssvc_findFreeOrCreateVar(const char *vname){
 		pthread_mutex_unlock(&mutex_shvar);
 
 		selCore->initObject((struct SelModule *)&selSharedVar, (struct SelObject *)v);
-
 	}
 
 	return v;
@@ -108,6 +147,7 @@ static struct SharedVar *ssvc_findFreeOrCreateVar(const char *vname){
 static void ssvc_free(struct SharedVar *res){	/* release variable's content */
 	if(res->type == SOT_STRING)
 		free((char *)res->val.str);
+	res->val.str = NULL;
 	res->type = SOT_UNKNOWN;
 }
 
@@ -290,8 +330,8 @@ static int ssvl_set(lua_State *L){
 		lua_pushnil(L);
 		lua_pushstring(L, "Shared variable can be only a Number or a String");
 #ifdef DEBUG
-		selLog->Log('E', "'%s' : Shared variable can be only a Number or a String (%d)", v->name,lua_type(L, 2) );
-		selLog->Log('I', "'%s' is now invalid", v->name);
+		selLog->Log('E', "'%s' : Shared variable can be only a Number or a String (%d)", v->name.name,lua_type(L, 2) );
+		selLog->Log('I', "'%s' is now invalid", v->name.name);
 #endif
 		return 2;
 	}

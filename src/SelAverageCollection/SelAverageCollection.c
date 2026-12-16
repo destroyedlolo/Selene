@@ -87,8 +87,8 @@ static void sacc_dump(void *acol){
 		for(i = col->ilast - col->isize; i < col->ilast; i++){
 			*t = 0;
 			for(j = 0; j < col->ndata; j++){
-				sprintf(tn, "%lf ", col->immediate[i % col->isize].data[j]);
-				strncat(t, tn, BUFFSZ);
+				snprintf(tn, sizeof(tn), "%lf ", col->immediate[i % col->isize].data[j]);
+				strncat(t, tn, BUFFSZ - strlen(t));
 			}
 			selLog->Log('D', "\t%s", t);
 		}
@@ -96,8 +96,8 @@ static void sacc_dump(void *acol){
 		for(i = 0; i < col->ilast; i++){
 			*t = 0;
 			for(j = 0; j < col->ndata; j++){
-				sprintf(tn, "%lf ", col->immediate[i].data[j]);
-				strncat(t, tn, BUFFSZ);
+				snprintf(tn, sizeof(tn), "%lf ", col->immediate[i].data[j]);
+				strncat(t, tn, BUFFSZ - strlen(t));
 			}
 			selLog->Log('D', "\t%s", t);
 		}
@@ -108,8 +108,8 @@ static void sacc_dump(void *acol){
 		for(i = col->alast - col->asize; i < col->alast; i++){
 			*t = 0;
 			for(j = 0; j < col->ndata; j++){
-				sprintf(tn, "%lf ", col->average[i % col->asize].data[j]);
-				strncat(t, tn, BUFFSZ);
+				snprintf(tn, sizeof(tn), "%lf ", col->average[i % col->asize].data[j]);
+				strncat(t, tn, BUFFSZ - strlen(t));
 			}
 			selLog->Log('D', "\t%s", t);
 		}
@@ -117,8 +117,8 @@ static void sacc_dump(void *acol){
 		for(i = 0; i < col->alast; i++){
 			*t = 0;
 			for(j = 0; j < col->ndata; j++){
-				sprintf(tn, "%lf ", col->average[i].data[j]);
-				strncat(t, tn, BUFFSZ);
+				snprintf(tn, sizeof(tn), "%lf ", col->average[i].data[j]);
+				strncat(t, tn, BUFFSZ - strlen(t));
 			}
 			selLog->Log('D', "\t%s", t);
 		}

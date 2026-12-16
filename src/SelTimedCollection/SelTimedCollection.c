@@ -65,8 +65,8 @@ static void stcc_dump(void *acol){
 		for(size_t i = col->last - col->size; i < col->last; i++){
 			strcpy(t, selCore->ctime(&col->data[i % col->size].t, NULL, 0)); 
 			for(size_t j = 0; j < col->ndata; j++){
-				sprintf(tn, " %lf", col->data[i % col->size].data[j]);
-				strncat(t, tn, BUFFSZ);
+				snprintf(tn, sizeof(tn), " %lf", col->data[i % col->size].data[j]);
+				strncat(t, tn, BUFFSZ - strlen(t));
 			}
 			selLog->Log('D', "\t%s", t);
 		}
@@ -74,8 +74,8 @@ static void stcc_dump(void *acol){
 		for(size_t i = 0; i < col->last; i++){
 			strcpy(t, selCore->ctime(&col->data[i % col->size].t, NULL, 0)); 
 			for(size_t j = 0; j < col->ndata; j++){
-				sprintf(tn, " %lf", col->data[i].data[j]);
-				strncat(t, tn, BUFFSZ);
+				snprintf(tn, sizeof(tn), " %lf", col->data[i].data[j]);
+				strncat(t, tn, BUFFSZ - strlen(t));
 			}
 			selLog->Log('D', "\t%s", t);
 		}
