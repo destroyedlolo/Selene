@@ -86,7 +86,7 @@ static int lcdl_SetTiming(lua_State *L){
 
 static int lcdl_SetDDRAM(lua_State *L){
 	struct SelLCDScreenLua *lcd = checkSelLCDScreen(L);
-	uint8_t pos = lua_toboolean(L, 2);
+	uint8_t pos = slcd_optrange(L, 2, 0x7f);
 
 	slcd_selLCD.SetDDRAM(lcd->storage, pos);
 
@@ -95,8 +95,11 @@ static int lcdl_SetDDRAM(lua_State *L){
 
 static int lcdl_SetSize(lua_State *L){
 	struct SelLCDScreenLua *lcd = checkSelLCDScreen(L);
-	uint32_t w = lua_tonumber(L, 2);
-	uint32_t h = lua_tonumber(L, 3);
+	uint32_t w = luaL_checkinteger(L, 2);
+	uint32_t h = luaL_checkinteger(L, 3);
+
+	luaL_argcheck(L, w >= 1 && w <= 255, 2, "width must be in [1, 255]");
+	luaL_argcheck(L, h >= 1 && h <= 255, 3, "height must be in [1, 255]");
 
 	slcd_selLCD.SetSize(lcd->storage, w,h);
 
@@ -121,15 +124,20 @@ static int lcdl_bWriteString(lua_State *L){
 
 static int lcdl_SetChar(lua_State *L){
 	struct SelLCDScreenLua *lcd = checkSelLCDScreen(L);
-	uint8_t nchar = lua_tonumber(L, 2);
+	lua_Integer nchar = luaL_checkinteger(L, 2);
+	luaL_argcheck(L, nchar >= 0 && nchar <= 7, 2, "custom character number must be in [0, 7]");
 
 	if(!lua_istable(L, 3))
 		luaL_error(L, "SetChar() 3rd argument is expected to be an array of strings");
 
+	size_t nrows = lua_rawlen(L,3);
+	if(nrows > 8)	/* Otherwise, would overwrite next character */
+		nrows = 8;
+
 	cb_screen.Lock(&lcd->storage->primary.obj, false);
 	slcd_selLCD.SetCGRAM(lcd->storage, nchar);
 
-	for(size_t i=0; i<lua_rawlen(L,3); i++){
+	for(size_t i=0; i<nrows; i++){
 		lua_rawgeti(L, 3, i+1);
 		const char *pat = luaL_checkstring(L, -1);
 
@@ -143,6 +151,9 @@ static int lcdl_SetChar(lua_State *L){
 
 		slcd_selLCD.SendData(lcd->storage, v);
 	}
+
+		/* Back to DDRAM : otherwise next data would go to CGRAM */
+	slcd_selLCD.SetCursor(lcd->storage, lcd->storage->primary.cursor.x, lcd->storage->primary.cursor.y);
 	cb_screen.Unlock(&lcd->storage->primary.obj);
 
 	return 0;
@@ -175,10 +186,10 @@ static int lcdl_setautodump(lua_State *L){
 
 static int lcdl_Surface(lua_State *L){
 	struct SelLCDScreenLua *lcd = checkSelLCDScreen(L);
-	uint8_t x = lua_tonumber(L, 2);
-	uint8_t y = lua_tonumber(L, 3);
-	uint8_t w = lua_tonumber(L, 4);
-	uint8_t h = lua_tonumber(L, 5);
+	uint8_t x = slcd_optrange(L, 2, 255);
+	uint8_t y = slcd_optrange(L, 3, 255);
+	uint8_t w = slcd_optrange(L, 4, 255);
+	uint8_t h = slcd_optrange(L, 5, 255);
 
 	struct SelLCDSurface *srf = (struct SelLCDSurface *)lcd->storage->primary.obj.cb->Surface(&lcd->storage->primary.obj, x,y, w,h, lcd->storage->primary.obj.cb->getPrimary(&lcd->storage->primary.obj));
 	if(!srf)
@@ -238,6 +249,21 @@ static bool lcdscr_Unlock(struct SelLCDScreen *scr){
 	return true;
 }
 
+static bool lcdscr_setCursor(struct SelLCDScreen *scr, uint32_t x, uint32_t y){
+	/* Public (Lua) entry point : a command is sent to the controller,
+	 * so it has to be protected against concurrent access.
+	 * (internal calls, already locked, use slcd_selLCD.SetCursor directly)
+	 */
+	if(x > 255 || y > 255)
+		return false;
+
+	lcdscr_Lock(scr, false);
+	bool ret = slcd_selLCD.SetCursor(scr, x, y);
+	lcdscr_Unlock(scr);
+
+	return ret;
+}
+
 bool lcdscr_AllocBuff(struct SelLCDScreen *scr){
 #ifdef DEBUG
 	slcd_selLog->Log('D', "Buffers allocation");
@@ -253,10 +279,18 @@ bool lcdscr_AllocBuff(struct SelLCDScreen *scr){
 		scr->screen_buffer = NULL;	/* Only if there is a failure afterward */
 	}
 
+	if(!scr->primary.w || !scr->primary.h)
+		return false;
+
 	scr->working_buffer = malloc(scr->primary.w * scr->primary.h);
 	assert(scr->working_buffer);
 	scr->screen_buffer =  malloc(scr->primary.w * scr->primary.h);
 	assert(scr->screen_buffer);
+
+		/* Working buffer starts empty (otherwise, garbage would be
+		 * displayed at first refresh)
+		 */
+	memset(scr->working_buffer, ' ', scr->primary.w * scr->primary.h);
 
 		/* Only to avoid garbages in this buffer.
 		 * As it's very unlikely to feed a screen with 0 (clear() is writing
@@ -281,7 +315,7 @@ void initSelLCDScreenCallBacks(){
 	cb_screen.getPrimary = (void *(*)(struct SelGenericSurface *))lcdss_getPrimary;
 	cb_screen.getParent = (void *(*)(struct SelGenericSurface *))lcdss_getParent;
 
-	cb_screen.setCursor = (bool (*)(struct SelGenericSurface *, uint32_t, uint32_t))slcd_selLCD.SetCursor;
+	cb_screen.setCursor = (bool (*)(struct SelGenericSurface *, uint32_t, uint32_t))lcdscr_setCursor;
 	cb_screen.inSurface = (bool (*)(struct SelGenericSurface *, uint32_t,  uint32_t))lcdss_inSurface;
 	cb_screen.Clear = (bool (*)(struct SelGenericSurface *))slcd_selLCD.Clear;
 	cb_screen.WriteString = (bool (*)(struct SelGenericSurface *, const char *))slcd_selLCD.WriteString;

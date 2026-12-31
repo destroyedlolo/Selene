@@ -124,6 +124,9 @@ bool lcdss_Home(struct SelLCDSharedSurface *lcd){
 }
 
 bool lcdss_setCursor(struct SelLCDSharedSurface *lcd, uint32_t x, uint32_t y){
+	if(x > 255 || y > 255)	/* Stored as uint8_t */
+		return false;
+
 	lcd->cursor.x = x;
 	lcd->cursor.y = y;
 
@@ -132,6 +135,8 @@ bool lcdss_setCursor(struct SelLCDSharedSurface *lcd, uint32_t x, uint32_t y){
 
 bool lcdss_WriteString(struct SelLCDSharedSurface *srf, const char *txt){
 	for(const char *c = txt; *c; ++c){
+		if(srf->cursor.x >= srf->w)	/* End of line (also avoids uint8_t wrap around) */
+			break;
 		srf->obj.cb->bSet(&srf->obj, *c, &srf->cursor);
 		++srf->cursor.x;
 	}
@@ -168,14 +173,17 @@ static struct SelLCDSharedSurfaceLua *checkSelLCDderived(lua_State *L){
 	const char *name = slcd_selLua->getMetaTableName(L, 1);
 	bool ok = false;
 
-	if(!strcmp(name, "SelLCDScreen"))
-		ok = true;
-	else if(!strcmp(name, "SelLCDSubSurface"))
-		ok = true;
-	else if(!strcmp(name, "SelLCDSurface"))
-		ok = true;
+	if(name){	/* NULL if no metatable (i.e. called with '.' instead of ':') */
+		if(!strcmp(name, "SelLCDScreen"))
+			ok = true;
+		else if(!strcmp(name, "SelLCDSubSurface"))
+			ok = true;
+		else if(!strcmp(name, "SelLCDSurface"))
+			ok = true;
 
-	lua_pop(L, 1);
+		lua_pop(L, 1);	/* Name is only pushed if found */
+	}
+
 	luaL_argcheck(L, ok, 1, "SelLCD's surface kind expected");
 
 	return (struct SelLCDSharedSurfaceLua *)lua_touserdata(L,1);
@@ -199,8 +207,8 @@ static int lcdl_Home(lua_State *L){
 
 static int lcdl_SetCursor(lua_State *L){
 	struct SelLCDSharedSurfaceLua *lcd = checkSelLCDderived(L);
-	uint16_t x = lua_tonumber(L, 2);
-	uint16_t y = lua_tonumber(L, 3);
+	uint16_t x = slcd_optrange(L, 2, 255);
+	uint16_t y = slcd_optrange(L, 3, 255);
 
 	lcd->storage->obj.cb->setCursor(&lcd->storage->obj, x,y);
 
@@ -230,10 +238,10 @@ static int lcdl_GetSize(lua_State *L){
 
 static int lcdl_subSurface(lua_State *L){
 	struct SelLCDSharedSurfaceLua *lcd = checkSelLCDderived(L);
-	uint8_t x = lua_tonumber(L, 2);
-	uint8_t y = lua_tonumber(L, 3);
-	uint8_t w = lua_tonumber(L, 4);
-	uint8_t h = lua_tonumber(L, 5);
+	uint8_t x = slcd_optrange(L, 2, 255);
+	uint8_t y = slcd_optrange(L, 3, 255);
+	uint8_t w = slcd_optrange(L, 4, 255);
+	uint8_t h = slcd_optrange(L, 5, 255);
 
 	struct SelLCDSubSurface *srf = (struct SelLCDSubSurface *)lcd->storage->obj.cb->subSurface(&lcd->storage->obj, x,y, w,h, lcd->storage->obj.cb->getPrimary(&lcd->storage->obj));
 	if(!srf)

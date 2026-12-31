@@ -39,10 +39,10 @@ static int lcdsl_Dump(lua_State *L){
 
 static int lcdsl_Surface(lua_State *L){
 	struct SelLCDSurfaceLua *lcd = checkSelLCDSurface(L);
-	uint8_t x = lua_tonumber(L, 2);
-	uint8_t y = lua_tonumber(L, 3);
-	uint8_t w = lua_tonumber(L, 4);
-	uint8_t h = lua_tonumber(L, 5);
+	uint8_t x = slcd_optrange(L, 2, 255);
+	uint8_t y = slcd_optrange(L, 3, 255);
+	uint8_t w = slcd_optrange(L, 4, 255);
+	uint8_t h = slcd_optrange(L, 5, 255);
 
 	struct SelLCDSurface *srf = (struct SelLCDSurface *)lcd->storage->shared.obj.cb->Surface(&lcd->storage->shared.obj, x,y, w,h, lcd->storage->shared.obj.cb->getPrimary(&lcd->storage->shared.obj));
 	if(!srf)
@@ -150,6 +150,7 @@ bool lcdsc_AllocBuff(struct SelLCDSurface *srf){
 
 	srf->buffer = malloc(srf->shared.w * srf->shared.h);
 	assert(srf->buffer);
+	memset(srf->buffer, ' ', srf->shared.w * srf->shared.h);	/* avoid garbage */
 
 	return(!!srf->buffer);
 }

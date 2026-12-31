@@ -64,6 +64,13 @@ static struct enhanced_client *checkSelMQTT(lua_State *L){
 /*
  * Subscription's related information
  */
+#ifndef SELMQTT_MAX_PAYLOAD
+	/* Maximum accepted size of incoming messages (can be overwritten
+	 * at compile time). Bigger messages are dropped.
+	 */
+#	define SELMQTT_MAX_PAYLOAD (1024*1024)
+#endif
+
 struct _topic {
 	struct _topic *next;	/* Link to next topic */
 	char *topic;			/* Subscribed topic */
@@ -94,41 +101,56 @@ static int sqc_mqttpublish(MQTTClient client, const char *topic, int length, voi
 	return MQTTClient_publishMessage(client, topic, &pubmsg, NULL);
 }
 
-static int sqc_mqtttokcmp(register const char *s, register const char *t){
+static int sqc_mqtttokcmp(const char *s, const char *t){
 /**
- * @brief Compares a topic talking in consideration MQTT wildcard
+ * @brief Compares a topic taking in consideration MQTT wildcards
  *
- * @function mqttpublish
- * @tparam string reference to compare to
- * @tparam string topic to be compared
- * @return 0 if identical
+ * @function mqtttokcmp
+ * @tparam string s subscription filter (may contain '+' and '#')
+ * @tparam string t topic to be compared
+ * @return 0 if the topic matches the filter
+ *
+ * Follows MQTT 3.1.1 §4.7 :
+ * - '+' matches exactly one level
+ * - '#' must be the last character and matches the parent level
+ *   and any number of child levels ("a/#" matches "a", "a/b", "a/b/c")
+ * - wildcards at first level don't match topics starting with '$'
  */
-
-	char last = 0;
 	if(!s || !t)
 		return -1;
 
-	for(; ; s++, t++){
-		if(!*s){ /* End of string */
-			return(*s - *t);
-		} else if(*s == '#') /* ignore remaining of the string */
-			return (!*++s && (!last || last=='/')) ? 0 : -1;
-		else if(*s == '+'){	/* ignore current level of the hierarchy */
+	if(*t == '$' && (*s == '+' || *s == '#'))
+		return -1;
+
+	for(;;){	/* At this point, we are at the beginning of a level */
+		if(*s == '#')
+			return s[1] ? -1 : 0;
+
+		if(*s == '+'){
+			if(s[1] && s[1] != '/')	/* '+' has to occupy the whole level */
+				return -1;
 			s++;
-			if((last !='/' && last ) || (*s != '/' && *s )) /* has to be enclosed by '/' */
-				return -1;
-			while(*t != '/'){	/* looking for the closing '/' */
-				if(!*t)
-					return 0;
+			while(*t && *t != '/')	/* skip topic's level */
 				t++;
+		} else {
+			while(*s && *s != '/'){
+				if(*s != *t)
+					return -1;
+				s++; t++;
 			}
-			if(*t != *s)	/* ensure the s isn't finished */
+			if(*t && *t != '/')	/* topic's level is longer */
 				return -1;
-		} else if(*s != *t)
-			break;
-		last = *s;
+		}
+
+			/* Both are at the end of the level ('/' or end of string) */
+		if(!*s)
+			return *t ? -1 : 0;
+
+		if(!*t)	/* "a/#" matches "a" */
+			return (s[1] == '#' && !s[2]) ? 0 : -1;
+
+		s++; t++;
 	}
-	return(*s - *t);
 }
 
 static const struct ConstTranscode _QoS[] = {
@@ -249,9 +271,17 @@ static int sqc_msgarrived(void *actx, char *topic, int tlen, MQTTClient_message 
  */
 	struct enhanced_client *ctx = actx;	/* To avoid numerous cast */
 	struct _topic *tp;
-	char cpayload[msg->payloadlen + 1];
-	memcpy(cpayload, msg->payload, msg->payloadlen);
-	cpayload[msg->payloadlen] = 0;
+	char *cpayload = NULL;	/* NUL terminated copy, only built if needed */
+
+		/* The payload size is controlled by the remote side : never
+		 * put it on the stack and refuse oversized messages.
+		 */
+	if(msg->payloadlen < 0 || (size_t)msg->payloadlen > SELMQTT_MAX_PAYLOAD){
+		selLog->Log('E', "MQTT message on '%s' dropped : payload too large (%d bytes)", topic, msg->payloadlen);
+		MQTTClient_freeMessage(&msg);
+		MQTTClient_free(topic);
+		return 1;
+	}
 #ifdef DEBUG
 	selLog->Log('D', "topic : %s", topic);
 #endif
@@ -264,7 +294,7 @@ static int sqc_msgarrived(void *actx, char *topic, int tlen, MQTTClient_message 
 
 					/* Push arguments */
 				lua_pushstring(tstate, topic);			/* 1: topic */
-				lua_pushstring(tstate, cpayload);			/* 2: payload */
+				lua_pushlstring(tstate, msg->payload, msg->payloadlen);	/* 2: payload */
 				lua_pushboolean(tstate, msg->retained);	/* 3: Retained */
 				lua_pushboolean(tstate, msg->dup);		/* 4: duplicated message */
 
@@ -273,6 +303,15 @@ static int sqc_msgarrived(void *actx, char *topic, int tlen, MQTTClient_message 
 				/* No call back : set a shared variable
 				 * and unconditionally push a trigger if it exists
 				 */
+				if(!cpayload){
+					cpayload = malloc(msg->payloadlen + 1);
+					if(!cpayload){
+						selLog->Log('E', "MQTT message on '%s' : out of memory", topic);
+						continue;
+					}
+					memcpy(cpayload, msg->payload, msg->payloadlen);
+					cpayload[msg->payloadlen] = 0;
+				}
 				selSharedVar->setString(topic, cpayload, 0);
 				if(tp->trigger != LUA_REFNIL && selScripting)	/* Push trigger function if defined */
 					selScripting->pushtask(tp->trigger, tp->trigger_once);
@@ -285,6 +324,7 @@ static int sqc_msgarrived(void *actx, char *topic, int tlen, MQTTClient_message 
 		}
 	}
 
+	free(cpayload);
 	MQTTClient_freeMessage(&msg);
 	MQTTClient_free(topic);
 	return 1;
@@ -533,25 +573,21 @@ static int sql_subscribe(lua_State *L){
 	int nbre;	/* nbre of topics */
 	struct _topic *nt;
 
-	if(eclient->subscriptions)
-		return luaL_error(L, "Sorry but for the moment, multi pass subscription is not supported");
-
 	if(!eclient){
 		lua_pushnil(L);
 		lua_pushstring(L, "subscribe() to a dead object");
 		return 2;
 	}
 
+	if(eclient->subscriptions)
+		return luaL_error(L, "Sorry but for the moment, multi pass subscription is not supported");
+
 	if(lua_type(L, -1) != LUA_TTABLE){
 		lua_pushnil(L);
 		lua_pushstring(L, "subscribe() needs a table");
 		return 2;
 	}
-#if LUA_VERSION_NUM > 501
-	nbre = lua_rawlen(L, -1);
-#else
-	nbre = lua_objlen(L, -1);	/* nbre of entries in the table */
-#endif
+	nbre = 0;	/* counted while walking : the table may not be a pure sequence */
 		/* Walking thru arguments */
 
 	lua_pushnil(L);
@@ -636,6 +672,7 @@ static int sql_subscribe(lua_State *L){
 		nt->trigger = trigger;
 		nt->trigger_once = trigger_once;
 		eclient->subscriptions = nt;
+		nbre++;
 
 		lua_pop(L, 1);	/* Pop the sub-table */
 	}
@@ -658,7 +695,10 @@ static int sql_subscribe(lua_State *L){
 
 			t = t->next;
 		}
-		if((err = MQTTClient_subscribeMany( eclient->client, nbre, tpcs, qos)) != MQTTCLIENT_SUCCESS){
+		err = MQTTClient_subscribeMany( eclient->client, nbre, tpcs, qos);
+		free(tpcs);	/* topics strings themselves are kept in subscriptions */
+		free(qos);
+		if(err != MQTTCLIENT_SUCCESS){
 			lua_pushnil(L);
 			lua_pushstring(L, sqc_StrError(err));
 			return 2;

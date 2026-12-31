@@ -13,6 +13,17 @@ extern struct SelLCD slcd_selLCD;		/* Module */
 extern const struct luaL_Reg LCDShared[];
 
 extern struct SeleneCore *slcd_selCore;
+
+	/* Read an optional Lua integer argument that has to fit in [0, max].
+	 * Raises a Lua error otherwise (casting an out of range double to an
+	 * unsigned integer is an undefined behaviour).
+	 */
+static inline lua_Integer slcd_optrange(lua_State *L, int idx, lua_Integer max){
+	lua_Integer v = luaL_optinteger(L, idx, 0);
+	luaL_argcheck(L, v >= 0 && v <= max, idx, "out of range");
+	return v;
+}
+
 extern struct SelLog *slcd_selLog;
 extern struct SelLua *slcd_selLua;
 

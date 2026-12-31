@@ -151,8 +151,11 @@ static bool lcdc_Init(struct SelLCDScreen *lcd, uint16_t bus_number, uint8_t add
 	if((lcd->bus = open(sbus, O_RDWR)) < 0)
 		return false;
 
-	if(ioctl(lcd->bus, I2C_SLAVE, address) < 0)
+	if(ioctl(lcd->bus, I2C_SLAVE, address) < 0){
+		close(lcd->bus);
+		lcd->bus = -1;
 		return false;
+	}
 
 	if(i2c_smbus_write_quick(lcd->bus, I2C_SMBUS_WRITE) < 0){
 		close(lcd->bus);
@@ -187,14 +190,16 @@ static int lcdl_Init(lua_State *L){
 	bool multilines = lua_toboolean(L, 3);
 	bool y11 = lua_toboolean(L, 4);
 
-	struct SelLCDScreen *lcds = malloc(sizeof(struct SelLCDScreen));
+	struct SelLCDScreen *lcds = calloc(1, sizeof(struct SelLCDScreen));
 	assert(lcds);
 
 	slcd_selCore->initGenericSurface(&slcd_selLCD.module, &lcds->primary.obj);
 
 	if(!slcd_selLCD.Init(lcds, nbus, addr, multilines, y11)){
-		lua_pop(L, 1);
-		return 0;
+		free(lcds);
+		lua_pushnil(L);
+		lua_pushstring(L, "Can't initialise the LCD screen");
+		return 2;
 	}
 
 	struct SelLCDScreenLua *lcd = (struct SelLCDScreenLua *)lua_newuserdata(L, sizeof(struct SelLCDScreenLua));
@@ -350,7 +355,7 @@ static void lcdc_SetDDRAM(struct SelLCDScreen *lcd, uint8_t pos){
  * @param screen point to the screen handle
  * @tparam uint8_t position (<80 otherwise reset to 0)
  */
-	if(pos > 0xe8)
+	if(pos > 0x7f)	/* would corrupt the command */
 		pos = 0;
 
 	slcd_selLCD.SendCmd(lcd, 0x80 | pos);
@@ -439,10 +444,11 @@ static void lcdc_bWriteString(struct SelLCDScreen *lcd, const char *atxt){
  * what he's doing.
  */
 	for(const char *txt = atxt; *txt; ++txt){
+		if(lcd->primary.cursor.x >= lcd->primary.w)	/* End of line : remaining is dropped */
+			break;
 		if(lcd->primary.obj.cb->inSurface((struct SelGenericSurface *)&lcd->primary, lcd->primary.cursor.x, lcd->primary.cursor.y))
 			*source(lcd, lcd->primary.cursor.x, lcd->primary.cursor.y) = *txt;
-		if(lcd->primary.cursor.x < lcd->primary.w - 1)
-			++lcd->primary.cursor.x;
+		++lcd->primary.cursor.x;
 	}
 }
 
@@ -452,12 +458,18 @@ static void lcdc_pWriteString(struct SelLCDScreen *lcd, const char *txt){
 #endif
 
 	for(;*txt; ++txt){
+			/* End of line : remaining is dropped.
+			 * Otherwise, the controller's address keeps increasing
+			 * (and may overflow on another line) while our buffer's
+			 * cursor doesn't : buffers would be out of sync.
+			 */
+		if(lcd->primary.cursor.x >= lcd->primary.w)
+			break;
 		if(lcd->primary.obj.cb->inSurface((struct SelGenericSurface *)&lcd->primary, lcd->primary.cursor.x, lcd->primary.cursor.y)){
 			slcd_selLCD.SendData(lcd, *txt);
 			*target(lcd, lcd->primary.cursor.x, lcd->primary.cursor.y, false) = *txt;
 		}
-		if(lcd->primary.cursor.x < lcd->primary.w - 1)
-			++lcd->primary.cursor.x;
+		++lcd->primary.cursor.x;
 	}
 }
 
@@ -466,12 +478,13 @@ static void lcdc_WriteString(struct SelLCDScreen *lcd, const char *atxt){
 		 * double cursor incrementation.
 		 */
 	lcd->primary.obj.cb->Lock((struct SelGenericSurface *)lcd, false);
-	char x = lcd->primary.cursor.x;
+	uint8_t x = lcd->primary.cursor.x;
 	for(const char *txt = atxt; *txt; ++txt){
-		if(lcd->primary.obj.cb->inSurface((struct SelGenericSurface *)&lcd->primary, lcd->primary.cursor.x, lcd->primary.cursor.y))
+		if(x >= lcd->primary.w)	/* End of line */
+			break;
+		if(lcd->primary.obj.cb->inSurface((struct SelGenericSurface *)&lcd->primary, x, lcd->primary.cursor.y))
 			*source(lcd, x, lcd->primary.cursor.y) = *txt;
-		if(x < lcd->primary.w - 1)
-			++x;
+		++x;
 	}
 	
 	lcdc_pWriteString(lcd, atxt);
@@ -590,9 +603,22 @@ static void lcdc_SetSize(struct SelLCDScreen *lcd, uint32_t w, uint32_t h){
 	slcd_selLog->Log('T', "lcdc_SetSize(%p, %d,%d)", lcd, w,h);
 #endif
 
+	if(!w || !h || w > 255 || h > 255){	/* Stored as uint8_t */
+		slcd_selLog->Log('E', "SelLCD.SetSize(%u, %u) : invalid size", w, h);
+		return;
+	}
+
+		/* Buffers are reallocated : nobody else must use them
+		 * in the meantime.
+		 */
+	lcd->primary.obj.cb->Lock((struct SelGenericSurface *)lcd, false);
+
 	lcd->primary.w = w;
 	lcd->primary.h = h;
+	lcd->primary.cursor = lcd->primary.origine;
 	lcd->primary.obj.cb->AllocateBuffer(&lcd->primary.obj);
+
+	lcd->primary.obj.cb->Unlock((struct SelGenericSurface *)lcd);
 }
 
 static bool lcdc_GetSize(struct SelLCDScreen *lcd, uint32_t *w, uint32_t *h){

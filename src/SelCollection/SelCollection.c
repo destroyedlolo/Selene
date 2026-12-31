@@ -75,8 +75,8 @@ static void scc_dump(void *acol){
 		for(i = col->last - col->size; i < col->last; i++){
 			*t = 0;
 			for(j = 0; j < col->ndata; j++){
-				sprintf(tn, "%lf ", col->data[(i % col->size)*col->ndata + j]);
-				strncat(t, tn, BUFFSZ);
+				snprintf(tn, sizeof(tn), "%lf ", col->data[(i % col->size)*col->ndata + j]);
+				strncat(t, tn, BUFFSZ - strlen(t));
 			}
 			selLog->Log('D', "\t%s", t);
 		}
@@ -84,8 +84,8 @@ static void scc_dump(void *acol){
 		for(i = 0; i < col->last; i++){
 			*t = 0;
 			for(j = 0; j < col->ndata; j++){
-				sprintf(tn, "%lf ", col->data[i*col->ndata + j]);
-				strncat(t, tn, BUFFSZ);
+				snprintf(tn, sizeof(tn), "%lf ", col->data[i*col->ndata + j]);
+				strncat(t, tn, BUFFSZ - strlen(t));
 			}
 			selLog->Log('D', "\t%s", t);
 		}
