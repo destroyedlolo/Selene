@@ -32,21 +32,7 @@ extern "C"
  * ***********/
 #define SELDRMCAIRO_VERSION 2
 
-/* ****
- * DRM's objects description
- */
-
-#define MAX_SELDRMSCN_NAME_LEN 32
-
-struct selDRMScreen {
-	int device_fd;
-
-	uint32_t connector_id;
-	uint32_t crtc_id;
-	uint32_t width;
-	uint32_t height;
-	char name[MAX_SELDRMSCN_NAME_LEN];
-};
+struct SelDRMCairoScreen;
 
 struct SelDRMCairo {
 	struct SelModule module;
@@ -60,8 +46,8 @@ struct SelDRMCairo {
 		 * -> name : name of the screen we're looking for (NULL for the 1st active one)
 		 * <- false if not found (result is unchanged)
 		 */
-	bool (*findScreen)(const char *device, const char *name, struct selDRMScreen *result);
-	void (*releaseScreen)(struct selDRMScreen *);
+	bool (*findScreen)(const char *device, const char *name, struct SelDRMCairoScreen *result);
+	void (*releaseScreen)(struct SelDRMCairoScreen *);
 };
 
 #ifdef __cplusplus
