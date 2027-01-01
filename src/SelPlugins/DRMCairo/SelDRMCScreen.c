@@ -124,7 +124,71 @@ static void sdrmc_releaseScreen(struct SelDRMCairoScreen *s){
 	/* ***
 	 * Lua
 	 * ***/
-void _register_SelDRMCScreen(lua_State *){
+
+	/* Type's functions */
+
+static int Open(lua_State *L){
+	/** Initialise a Screen
+	 *
+	 * @function Open
+	 * @tparam string card path (if not set /dev/dri/card0)
+	 * @tparam string optional screen's name as "HDMI-A-1". If not set, the 1st active one is used
+	 * @raise Fails if no active screen is found for the given card
+	 * @treturn SelDCCard card
+	 */
+
+	const char *card = "/dev/dri/card0";
+	if(lua_isstring(L,1))
+		card = lua_tostring(L,1);
+
+	const char *name = NULL;
+	if(lua_isstring(L,2))
+		card = lua_tostring(L,2);
+
+	struct SelDRMCairoScreen *scn = malloc(sizeof(struct SelDRMCairoScreen));
+	if(!scn){
+		sdrmc_selLog->Log('F', "No memory to allocate SelDRMCairoScreen");
+		lua_pushnil(L);
+		lua_pushstring(L, "No memory");
+		return 2;
+	}
+	memset( scn, 0, sizeof(struct SelDRMCairoScreen) );
+
+	if(!sdrmc_findScreen(card, name, scn)){
+		free(scn);
+		sdrmc_selLog->Log('E', "No screen found");
+		lua_pushnil(L);
+		lua_pushstring(L, "No screen found");
+		return 2;
+	}
+
+	struct SelDRMCairoScreen **q = lua_newuserdata(L, sizeof(struct SelDRMCairoScreen *));
+	if(!q){
+		/* This code is not expected to be called.
+		 * It is only hear to prevent change is Lua error handling or in
+		 * Selene architecture.
+		 * The only case of failure is running out of memory
+		 */
+		sdrmc_selLog->Log('F', "No memory to allocate SelDRMCairoScreen");
+		lua_pushnil(L);
+		lua_pushstring(L, "No memory");
+		return 2;
+	}
+	*q = scn;
+
+	luaL_getmetatable(L, "SelDRMCairoScreen");
+	lua_setmetatable(L, -2);
+
+	return 1;
+}
+
+static const struct luaL_Reg SelDRMCScreenLib[] = {
+	{"Open", Open},
+	{NULL, NULL}    /* End of definition */
+};
+
+void _register_SelDRMCScreen(lua_State *L){
+	sdrmc_selLua->libCreateOrAddFuncs( L, "SelDRMCScreen", SelDRMCScreenLib );
 }
 
 void _init_SelDRMCScreen(){
