@@ -15,6 +15,23 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <locale.h>
+
+static const char* get_connector_type_name(uint32_t connector_type) {
+    switch (connector_type) {
+        case DRM_MODE_CONNECTOR_VGA: return "VGA";
+        case DRM_MODE_CONNECTOR_DVII: return "DVI-I";
+        case DRM_MODE_CONNECTOR_DVID: return "DVI-D";
+        case DRM_MODE_CONNECTOR_DVIA: return "DVI-A";
+        case DRM_MODE_CONNECTOR_DisplayPort: return "DP";
+        case DRM_MODE_CONNECTOR_HDMIA: return "HDMI-A";
+        case DRM_MODE_CONNECTOR_HDMIB: return "HDMI-B";
+        case DRM_MODE_CONNECTOR_TV: return "TV";
+        case DRM_MODE_CONNECTOR_eDP: return "eDP";
+        case DRM_MODE_CONNECTOR_DSI: return "DSI";
+        default: return "Unknown";
+    }
+}
 
 static bool sdrmc_findScreen(const char *device, const char *name, struct SelDRMCairoScreen *result){
 	result->device_fd = open(device, O_RDWR | O_CLOEXEC);
@@ -44,18 +61,7 @@ static bool sdrmc_findScreen(const char *device, const char *name, struct SelDRM
 		}
 
 			/* Build connector name */
-        const char *type_name = "Unknown";
-		if(conn->connector_type == DRM_MODE_CONNECTOR_HDMIA)
-			type_name = "HDMI-A";
-		else if(conn->connector_type == DRM_MODE_CONNECTOR_HDMIB)
-			type_name = "HDMI-B";
-		else if(conn->connector_type == DRM_MODE_CONNECTOR_DisplayPort)
-			type_name = "DP";
-		else if(conn->connector_type == DRM_MODE_CONNECTOR_eDP)
-			type_name = "eDP";
-		else if(conn->connector_type == DRM_MODE_CONNECTOR_VGA)
-			type_name = "VGA";
-
+        const char *type_name = get_connector_type_name(conn->connector_type);
 		snprintf(result->name, sizeof(result->name), "%s-%u", type_name, conn->connector_type_id);
 
 			/* The name has been provided, do we find it ? */
@@ -71,6 +77,14 @@ static bool sdrmc_findScreen(const char *device, const char *name, struct SelDRM
 			if(enc){
 				result->crtc_id = enc->crtc_id;
 				drmModeFreeEncoder(enc);
+
+					/* Update crtc_index */ 
+				for(int c = 0; c < res->count_crtcs; ++c){
+					if(res->crtcs[c] == result->crtc_id){
+						result->crtc_index = c;
+						break;
+					}
+				}
 			}
 		}
 		if(!result->crtc_id){
@@ -80,6 +94,7 @@ static bool sdrmc_findScreen(const char *device, const char *name, struct SelDRM
 					for(int c = 0; c < res->count_crtcs; ++c){
 						if(enc->possible_crtcs & (1 << c)){
 							result->crtc_id = res->crtcs[c];
+							result->crtc_index = c;
 							break;
 						}
 					}
@@ -109,8 +124,15 @@ static bool sdrmc_findScreen(const char *device, const char *name, struct SelDRM
 
 	drmModeFreeResources(res);
 
-	if(!found)
+	if(!found){
 		close(result->device_fd);
+		result->device_fd = -1;
+		return false;
+	}
+
+	if(drmSetClientCap(result->device_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) < 0)
+		sdrmc_selLog->Log('E', "Failed to activate UNIVERSAL_PLANES : %s", strerror_l(errno, uselocale((locale_t)0)));
+
 	return found;
 }
 
@@ -143,7 +165,7 @@ static int Open(lua_State *L){
 
 	const char *name = NULL;
 	if(lua_isstring(L,2))
-		card = lua_tostring(L,2);
+		name = lua_tostring(L,2);
 
 	struct SelDRMCairoScreen *scn = malloc(sizeof(struct SelDRMCairoScreen));
 	if(!scn){
@@ -187,8 +209,42 @@ static const struct luaL_Reg SelDRMCScreenLib[] = {
 	{NULL, NULL}    /* End of definition */
 };
 
+	/* Object's */
+
+static struct SelDRMCairoScreen *checkSelDRMCairoScreen(lua_State *L){
+	struct SelDRMCairoScreen **r = luaL_checkudata(L, 1, "SelDRMCairoScreen");
+	luaL_argcheck(L, r != NULL, 1, "'SelDRMCairoScreen' expected");
+	return *r;
+}
+
+static int Dump(lua_State *L){
+	struct SelDRMCairoScreen *scn = checkSelDRMCairoScreen(L);
+
+	sdrmc_selLog->Log('I', "Name : '%s'", scn->name);
+	sdrmc_selLog->Log('I', "Connector : %d", scn->connector_id);
+	sdrmc_selLog->Log('I', "CRTc : %d", scn->crtc_id);
+	sdrmc_selLog->Log('I', "Geometry : %d x %d", scn->width, scn->height);
+
+	return 0;
+}
+
+static int Release(lua_State *L){
+	struct SelDRMCairoScreen *scn = checkSelDRMCairoScreen(L);
+
+	sdrmc_releaseScreen(scn);
+
+	return 0;
+}
+
+static const struct luaL_Reg SelDRMCScreenM[] = {
+	{"Dump", Dump},
+	{"Release", Release},
+	{NULL, NULL}    /* End of definition */
+};
+
 void _register_SelDRMCScreen(lua_State *L){
-	sdrmc_selLua->libCreateOrAddFuncs( L, "SelDRMCScreen", SelDRMCScreenLib );
+	sdrmc_selLua->objFuncs( L, "SelDRMCairoScreen", SelDRMCScreenM );
+	sdrmc_selLua->libCreateOrAddFuncs( L, "SelDRMCairoScreen", SelDRMCScreenLib );
 }
 
 void _init_SelDRMCScreen(){

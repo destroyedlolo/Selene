@@ -17,6 +17,7 @@ struct SelDRMCairoScreen {
 
 	uint32_t connector_id;
 	uint32_t crtc_id;
+	uint32_t crtc_index;
 	uint32_t width;
 	uint32_t height;
 	char name[MAX_SELDRMSCN_NAME_LEN];
